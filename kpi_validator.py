@@ -284,11 +284,13 @@ def evaluar(
     inicio: pd.Timestamp,
     fin: pd.Timestamp,
     horas_rtwp: tuple[int, int] | None = (2, 4),
-    agregacion: str = "promedio",
+    agregacion: str = "peor",
 ) -> pd.DataFrame:
     """Compara cada celda × KPI del período [inicio, fin) contra el umbral de su banda.
 
-    agregacion: 'promedio' (Max* usa el máximo) o 'peor' (peor hora según el operador).
+    agregacion: 'peor' (valor real de la peor hora del informe, por defecto) o
+    'promedio' (promedio del período; Max* usa el máximo).
+    Siempre devuelve también la peor hora real (peor_valor, peor_hora) y las horas fuera de umbral.
     Estado: PASA / NO PASA / SIN DATOS / SIN UMBRAL / SIN COLUMNA.
     """
     r = ref[ref["bloque"] == bloque]
@@ -305,7 +307,8 @@ def evaluar(
                         operador=k["operador"], unidad=k["unidad"], umbral=umbral, orden=k["orden"])
             col = mapa.get(k["kpi"])
             if col is None:
-                filas.append({**base, "valor": np.nan, "horas": 0, "horas_ok": 0, "pct_ok": np.nan, "estado": "SIN COLUMNA"})
+                filas.append({**base, "valor": np.nan, "horas": 0, "horas_ok": 0, "pct_ok": np.nan, "horas_fuera": 0,
+                              "peor_valor": np.nan, "peor_hora": pd.NaT, "estado": "SIN COLUMNA"})
                 continue
             gg = g
             if horas_rtwp and es_rtwp(k["kpi"], k["unidad"]):
@@ -313,11 +316,14 @@ def evaluar(
                 gg = gg[(h >= horas_rtwp[0]) & (h <= horas_rtwp[1])]
             s = serie_kpi(gg, col, k["kpi"], k["unidad"]).dropna()
             if s.empty:
-                filas.append({**base, "valor": np.nan, "horas": 0, "horas_ok": 0, "pct_ok": np.nan, "estado": "SIN DATOS"})
+                filas.append({**base, "valor": np.nan, "horas": 0, "horas_ok": 0, "pct_ok": np.nan, "horas_fuera": 0,
+                              "peor_valor": np.nan, "peor_hora": pd.NaT, "estado": "SIN DATOS"})
                 continue
             op = OPERADORES[k["operador"]]
+            i_peor = s.idxmin() if k["operador"] in (">=", ">") else s.idxmax()
+            peor_valor, peor_hora = s.loc[i_peor], gg.loc[i_peor, COL_TIEMPO]
             if agregacion == "peor":
-                valor = s.min() if k["operador"] in (">=", ">") else s.max()
+                valor = peor_valor
             elif norm(k["kpi"]).startswith("max"):
                 valor = s.max()
             else:
@@ -328,7 +334,9 @@ def evaluar(
                 ok_h = int(op(s, umbral).sum())
                 estado = "PASA" if op(valor, umbral) else "NO PASA"
             filas.append({**base, "valor": valor, "horas": int(s.size), "horas_ok": ok_h,
-                          "pct_ok": (100 * ok_h / s.size) if not pd.isna(ok_h) else np.nan, "estado": estado})
+                          "pct_ok": (100 * ok_h / s.size) if not pd.isna(ok_h) else np.nan,
+                          "horas_fuera": (int(s.size) - ok_h) if not pd.isna(ok_h) else 0,
+                          "peor_valor": peor_valor, "peor_hora": peor_hora, "estado": estado})
     return pd.DataFrame(filas)
 
 
@@ -381,7 +389,7 @@ def veredicto(res: pd.DataFrame) -> str:
 def reporte_excel(res: pd.DataFrame, ref_tabla: pd.DataFrame, meta: dict) -> bytes:
     """Excel con resumen, matriz celda×KPI, fallas, detalle y la referencia usada."""
     buf = io.BytesIO()
-    cols = ["sitio", "celda", "banda", "kpi_id", "kpi", "operador", "umbral", "unidad", "valor", "horas", "horas_ok", "pct_ok", "estado"]
+    cols = ["sitio", "celda", "banda", "kpi_id", "kpi", "operador", "umbral", "unidad", "valor", "peor_valor", "peor_hora", "horas", "horas_ok", "horas_fuera", "pct_ok", "estado"]
     det = res[cols].copy()
     orden = res.drop_duplicates("kpi").sort_values("orden")["kpi"].tolist()
     matriz = res.pivot_table(index="celda", columns="kpi", values="estado", aggfunc="first").reindex(columns=orden)

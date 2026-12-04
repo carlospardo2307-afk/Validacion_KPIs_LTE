@@ -104,7 +104,7 @@ with st.sidebar:
     st.caption(f"Umbrales: {ref_nombre}")
 
 st.title(f"Validación de KPIs {TECNOLOGIAS[tec][0]}")
-st.caption("Versión 2026-12-04e · los umbrales se cargan solos al elegir la tecnología")
+st.caption("Versión 2026-12-04f · evaluación con valores reales hora a hora del informe")
 
 tipo_ref = kv.tipo_referencia(ref)
 claves_ref = kv.claves_referencia(ref)
@@ -144,9 +144,11 @@ with st.sidebar:
     sel_sitios = st.multiselect("Sitio", sitios, default=sitios)
     bandas = sorted(datos["Banda"].unique())
     sel_bandas = st.multiselect("Banda", bandas, default=bandas) if tipo_ref == "banda" else bandas
-    agregacion = st.radio("Valor por celda", ["promedio", "peor"],
-                          format_func={"promedio": "Promedio del período (Max* usa el máximo)",
-                                       "peor": "Peor hora del período"}.get)
+    agregacion = st.radio("Valor por celda", ["peor", "promedio"],
+                          format_func={"peor": "Valores reales hora a hora (peor hora del informe)",
+                                       "promedio": "Promedio del período (Max* usa el máximo)"}.get,
+                          help="Hora a hora: una celda NO PASA si alguna hora real del informe está fuera de umbral; "
+                               "se muestra el valor real de esa hora con su fecha y hora.")
     rtwp_madrugada = st.checkbox("RTWP solo de 2 a 4 h", value=True,
                                  help="Criterio de la hoja Graficos: RTWP <= -92 dBm (2 am a 4 am). "
                                       "Las antenas con valor 0 (no instaladas) se ignoran.")
@@ -199,15 +201,24 @@ with t_mat:
                         title="Celdas que no pasan, por KPI", yaxis=dict(autorange="reversed"),
                         xaxis=dict(title=None, dtick=1, rangemode="tozero"))
 
-    texto = res.assign(t=[f"{ICONO.get(e, '')} {fmt(v, u, e)}" if pd.notna(v) else ICONO.get(e, "")
-                          for e, v, u in zip(res.estado, res.valor, res.umbral)])
+    def celda_txt(x):
+        if pd.isna(x.valor):
+            return ICONO.get(x.estado, "")
+        txt = f"{ICONO.get(x.estado, '')} {fmt(x.valor, x.umbral, x.estado)}"
+        if x.estado == "NO PASA" and pd.notna(x.peor_hora):
+            txt += f" · {x.peor_hora:%d/%m %H:%M}" if agregacion == "peor" else ""
+            txt += f" ({x.horas_fuera}h)" if x.horas_fuera else ""
+        return txt
+    texto = res.assign(t=[celda_txt(x) for x in res.itertuples()])
     mat_txt = texto.pivot_table(index="celda", columns="kpi", values="t", aggfunc="first").reindex(columns=orden_kpi)
     mat_est = res.pivot_table(index="celda", columns="kpi", values="estado", aggfunc="first").reindex(columns=orden_kpi)
     estilo = mat_txt.style.apply(
         lambda _: mat_est.map(lambda e: f"background-color:{FONDO.get(e, '#f1f1f1')};color:"
                                          f"{ROJO if e == 'NO PASA' else VERDE if e == 'PASA' else GRIS}"), axis=None)
     st.dataframe(estilo, width="stretch", height=min(38 * (len(mat_txt) + 1) + 4, 760))
-    st.caption("✓ pasa · ✕ no pasa · – sin datos en el período · ∅ la columna no está en el archivo. "
+    st.caption(("Valor real de la peor hora del informe; en las fallas se indica fecha/hora de esa hora y (n h) horas fuera de umbral. "
+                if agregacion == "peor" else "Promedio del período; (n h) = horas reales fuera de umbral. ") +
+               "✓ pasa · ✕ no pasa · – sin datos en el período · ∅ la columna no está en el archivo. "
                f"Umbral aplicado: {COMO_UMBRAL}.")
     if por_kpi.sum():
         st.plotly_chart(fig_k, width="stretch")
@@ -354,12 +365,16 @@ with t_fal:
     if fallas.empty:
         st.success("Ninguna celda está fuera de umbral en el período seleccionado.")
     else:
-        vista = fallas[["kpi", "kpi_id", "celda", "banda", "valor", "operador", "umbral", "unidad", "pct_ok", "horas"]]
+        vista = fallas[["kpi", "kpi_id", "celda", "banda", "valor", "peor_valor", "peor_hora", "horas_fuera",
+                        "operador", "umbral", "unidad", "pct_ok", "horas"]]
         st.dataframe(
             vista.sort_values(["kpi", "celda"]), hide_index=True, width="stretch",
             column_config={
                 "kpi": "KPI", "kpi_id": "ID", "celda": "Celda", "banda": "Criterio" if tipo_ref != "banda" else "Banda",
-                "valor": st.column_config.NumberColumn("Valor", format="%.4f"),
+                "valor": st.column_config.NumberColumn("Valor evaluado", format="%.4f"),
+                "peor_valor": st.column_config.NumberColumn("Peor hora (valor real)", format="%.4f"),
+                "peor_hora": st.column_config.DatetimeColumn("Fecha/hora peor", format="DD/MM/YYYY HH:mm"),
+                "horas_fuera": "Horas fuera",
                 "operador": "Op.", "umbral": st.column_config.NumberColumn("Umbral", format="%.2f"),
                 "unidad": "Unidad",
                 "pct_ok": st.column_config.ProgressColumn("% horas en umbral", format="%.0f%%", min_value=0, max_value=100),
@@ -398,7 +413,8 @@ with t_ten:
                           title=f"{celda} · {kpi}")
         st.plotly_chart(fig, width="stretch")
         st.markdown(f"**{ICONO.get(fila.estado, '')} {fila.estado}** · valor {fmt(fila.valor, fila.umbral, fila.estado)} {fila.unidad} frente al umbral "
-                    f"{fila.operador} {fila.umbral:g} ({"banda " if tipo_ref == "banda" else ""}{fila.banda}) · {fila.pct_ok:.0f}% de {fila.horas} horas dentro de umbral"
+                    f"{fila.operador} {fila.umbral:g} ({"banda " if tipo_ref == "banda" else ""}{fila.banda}) · {fila.pct_ok:.0f}% de {fila.horas} horas dentro de umbral · "
+                    f"peor hora real: {fmt(fila.peor_valor, fila.umbral, fila.estado)} el {fila.peor_hora:%d/%m/%Y %H:%M}"
                     if pd.notna(fila.valor) else f"**{fila.estado}**")
         if kv.es_rtwp(kpi, fila.unidad) and rtwp_madrugada:
             st.caption("La gráfica muestra todas las horas; la evaluación usa solo de 2 a 4 h.")
