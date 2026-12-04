@@ -59,7 +59,16 @@ def cargar_referencia(archivo) -> pd.DataFrame:
     """
     datos = _a_bytes(archivo)
     fuente = io.BytesIO(datos) if isinstance(datos, bytes) else datos
-    crudo = pd.read_excel(fuente, sheet_name=0, header=None)
+    return procesar_referencia(pd.read_excel(fuente, sheet_name=0, header=None))
+
+
+def cargar_referencia_tabla(filas: list[list]) -> pd.DataFrame:
+    """Igual que cargar_referencia, pero desde una tabla en memoria (encabezado + filas), p. ej. umbrales_defecto.py."""
+    return procesar_referencia(pd.DataFrame(filas))
+
+
+def procesar_referencia(crudo: pd.DataFrame) -> pd.DataFrame:
+    """Convierte la hoja de umbrales leída sin encabezado (header=None) al formato largo."""
     es_cab = crudo.head(30).map(norm).isin({"operador", "operator"}).any(axis=1)
     if not es_cab.any():
         raise ValueError("No se encontró la fila de encabezados (debe tener la columna 'Operador').")

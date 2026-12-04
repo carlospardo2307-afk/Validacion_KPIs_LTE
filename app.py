@@ -15,8 +15,9 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import kpi_validator as kv
+import umbrales_defecto
 
-REF_DIR = Path(__file__).parent / "referencia"
+BASE = Path(__file__).parent
 # Tecnología -> (etiqueta del botón, archivo de umbrales en referencia/)
 TECNOLOGIAS = {"LTE": ("LTE · 4G", "KPIs_LTE.xlsx"), "UMTS": ("UMTS · 3G", "KPIs_UMTS.xlsx"), "5G": ("5G · NR", "KPIs_5G.xlsx")}
 VERDE, ROJO, GRIS = "#0a7d1e", "#c42f30", "#8a8a8a"
@@ -43,6 +44,25 @@ st.set_page_config(page_title="Validación de KPIs", page_icon="📶", layout="w
 @st.cache_data(show_spinner="Leyendo umbrales…")
 def leer_ref(datos: bytes) -> pd.DataFrame:
     return kv.cargar_referencia(datos)
+
+
+def buscar_referencia(tec: str) -> Path | None:
+    """Busca el Excel de umbrales de la tecnología: referencia/KPIs_X.xlsx, la raíz del repositorio,
+    o cualquier .xlsx cuyo nombre contenga 'KPIs_X' (sin importar mayúsculas)."""
+    nombre = TECNOLOGIAS[tec][1]
+    for p in (BASE / "referencia" / nombre, BASE / nombre):
+        if p.exists():
+            return p
+    clave = nombre.lower().removesuffix(".xlsx")
+    return next((p for p in sorted(BASE.rglob("*.xlsx")) if clave in p.name.lower() and ".git" not in p.parts), None)
+
+
+def cargar_umbrales(tec: str) -> tuple[pd.DataFrame, str]:
+    """Umbrales de la tecnología: el Excel del repositorio si existe; si no, la copia incluida en el código."""
+    p = buscar_referencia(tec)
+    if p is not None:
+        return leer_ref(p.read_bytes()), f"{p.name} (repositorio)"
+    return kv.cargar_referencia_tabla(umbrales_defecto.UMBRALES[tec]), f"{TECNOLOGIAS[tec][1]} (copia incluida en la app)"
 
 
 @st.cache_data(show_spinner="Leyendo el archivo de datos… (un export de 10 MB tarda unos segundos)")
@@ -74,25 +94,17 @@ with st.sidebar:
     if tec_det and tec != tec_det:
         st.warning(f"El archivo parece de {TECNOLOGIAS[tec_det][0]} y está validando con umbrales de {TECNOLOGIAS[tec][0]}.")
     arch_ref = TECNOLOGIAS[tec][1]
-    f_ref = st.file_uploader(f"Otro {arch_ref} (opcional)", type=["xlsx", "xls"], key=f"ref_{tec}",
-                             help=f"Si no carga uno, se usa referencia/{arch_ref} del repositorio.")
 
 try:
-    if f_ref is not None:
-        ref, ref_nombre = leer_ref(f_ref.getvalue()), f_ref.name
-    elif (REF_DIR / arch_ref).exists():
-        ref, ref_nombre = leer_ref((REF_DIR / arch_ref).read_bytes()), f"{arch_ref} (repositorio)"
-    else:
-        ref, ref_nombre = None, ""
+    ref, ref_nombre = cargar_umbrales(tec)
 except ValueError as e:
     st.error(f"{arch_ref} no es válido: {e}")
     st.stop()
+with st.sidebar:
+    st.caption(f"Umbrales: {ref_nombre}")
 
 st.title(f"Validación de KPIs {TECNOLOGIAS[tec][0]}")
-st.caption("Versión 2026-12-04d · umbrales por tecnología (LTE, UMTS, 5G)")
-if ref is None:
-    st.warning(f"No hay referencia: cargue {arch_ref} en la barra lateral o guárdelo en referencia/{arch_ref}.")
-    st.stop()
+st.caption("Versión 2026-12-04e · los umbrales se cargan solos al elegir la tecnología")
 
 tipo_ref = kv.tipo_referencia(ref)
 claves_ref = kv.claves_referencia(ref)
