@@ -5,5 +5,3 @@ __pycache__/
 datos/
 *.csv
 LTE_*.xlsx
-# Umbrales de referencia: no versionar mientras el repositorio sea público
-referencia/*.xlsx

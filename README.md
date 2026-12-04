@@ -11,8 +11,7 @@ streamlit run app.py
 ```
 
 1. Cargue el export (`.xlsx` o `.csv`) en la barra lateral. Se lee la hoja `Data` (o `Seguimientos`).
-2. La referencia por defecto es `referencia/KPIs_LTE.xlsx` (no se versiona mientras el repositorio sea público;
-   cópiela ahí o cárguela desde la barra lateral).
+2. La referencia por defecto es `referencia/KPIs_LTE.xlsx`. Puede cargar otra desde la barra lateral sin tocar el código.
 3. Elija el período (por defecto, los últimos 7 días del archivo), el juego de umbrales, el sitio y la banda.
 
 ## Cómo se evalúa
