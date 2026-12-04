@@ -14,6 +14,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+import estilos
 import kpi_validator as kv
 import umbrales_defecto
 
@@ -103,8 +104,9 @@ except ValueError as e:
 with st.sidebar:
     st.caption(f"Umbrales: {ref_nombre}")
 
-st.title(f"Validación de KPIs {TECNOLOGIAS[tec][0]}")
-st.caption("Versión 2026-12-04i · lee reportes 3G y 5G (Cell + Date)")
+ESTILO = estilos.elegir_estilo()
+estilos.encabezado(f"Validación de KPIs {TECNOLOGIAS[tec][0]}",
+                   "Versión 2026-12-04j · nuevo diseño con banner", ESTILO)
 
 tipo_ref = kv.tipo_referencia(ref)
 claves_ref = kv.claves_referencia(ref)
