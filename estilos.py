@@ -6,7 +6,10 @@ from pathlib import Path
 
 import streamlit as st
 
-BANNER = Path(__file__).parent / "assets" / "banner_claro.png"
+_DIR = Path(__file__).parent
+# El banner puede estar en assets/ o en la raíz del repositorio (subido sin carpeta)
+BANNER = next((p for p in (_DIR / "assets" / "banner_claro.png", _DIR / "banner_claro.png") if p.exists()),
+              next(iter(sorted(_DIR.rglob("banner*.png"))), _DIR / "assets" / "banner_claro.png"))
 ROJO_CLARO = "#DA291C"
 ESTILO_DEFECTO = "B"
 
