@@ -104,7 +104,7 @@ with st.sidebar:
     st.caption(f"Umbrales: {ref_nombre}")
 
 st.title(f"Validación de KPIs {TECNOLOGIAS[tec][0]}")
-st.caption("Versión 2026-12-04f · evaluación con valores reales hora a hora del informe")
+st.caption("Versión 2026-12-04g · evaluación con valores reales hora a hora del informe")
 
 tipo_ref = kv.tipo_referencia(ref)
 claves_ref = kv.claves_referencia(ref)
@@ -207,7 +207,7 @@ with t_mat:
         txt = f"{ICONO.get(x.estado, '')} {fmt(x.valor, x.umbral, x.estado)}"
         if x.estado == "NO PASA" and pd.notna(x.peor_hora):
             txt += f" · {x.peor_hora:%d/%m %H:%M}" if agregacion == "peor" else ""
-            txt += f" ({x.horas_fuera}h)" if x.horas_fuera else ""
+            txt += f" ({x.horas_fuera}/{x.horas} h fuera)" if x.horas_fuera else ""
         return txt
     texto = res.assign(t=[celda_txt(x) for x in res.itertuples()])
     mat_txt = texto.pivot_table(index="celda", columns="kpi", values="t", aggfunc="first").reindex(columns=orden_kpi)
@@ -216,7 +216,8 @@ with t_mat:
         lambda _: mat_est.map(lambda e: f"background-color:{FONDO.get(e, '#f1f1f1')};color:"
                                          f"{ROJO if e == 'NO PASA' else VERDE if e == 'PASA' else GRIS}"), axis=None)
     st.dataframe(estilo, width="stretch", height=min(38 * (len(mat_txt) + 1) + 4, 760))
-    st.caption(("Valor real de la peor hora del informe; en las fallas se indica fecha/hora de esa hora y (n h) horas fuera de umbral. "
+    st.caption(("Cada casilla muestra UNA sola hora: la peor hora real del período (no todas las horas). En las fallas: fecha/hora de esa hora "
+                "y (horas fuera / horas evaluadas); p. ej. (1/154 h fuera) = solo esa hora incumple, las demás cumplen. "
                 if agregacion == "peor" else "Promedio del período; (n h) = horas reales fuera de umbral. ") +
                "✓ pasa · ✕ no pasa · – sin datos en el período · ∅ la columna no está en el archivo. "
                f"Umbral aplicado: {COMO_UMBRAL}.")
