@@ -17,6 +17,8 @@ import kpi_validator as kv
 
 REF_DEFECTO = Path(__file__).parent / "referencia" / "KPIs_LTE.xlsx"
 VERDE, ROJO, GRIS = "#0a7d1e", "#c42f30", "#8a8a8a"
+# Color por banda (paleta categórica validada, orden fijo: L, M, R, T, S)
+COLOR_BANDA = {"L": "#257de0", "M": "#f47230", "R": "#00b894", "T": "#f2a600", "S": "#ee7fac"}
 FONDO = {"PASA": "#e3f4e6", "NO PASA": "#fbe3e3"}
 ICONO = {"PASA": "✓", "NO PASA": "✕", "SIN DATOS": "–", "SIN UMBRAL": "?", "SIN COLUMNA": "∅"}
 
@@ -146,10 +148,11 @@ if faltan:
     st.warning("Estos KPIs de la referencia no están como columna en el archivo: " + ", ".join(faltan))
 
 orden_kpi = res.drop_duplicates("kpi").sort_values("orden")["kpi"].tolist()
-tabs = st.tabs(["Matriz celda × KPI", f"Fallas ({len(fallas)})", "Tendencia horaria", "Evolución diaria", "KPIs_LTE"])
+(t_mat, t_graf, t_fal, t_ten, t_dia, t_ref) = st.tabs(
+    ["Matriz celda × KPI", "Gráficas por KPI", f"Fallas ({len(fallas)})", "Tendencia horaria", "Evolución diaria", "KPIs_LTE"])
 
 # ------------------------------------------------------------------ matriz
-with tabs[0]:
+with t_mat:
     por_kpi = (res.assign(f=res.estado.eq("NO PASA")).groupby("kpi")["f"].sum().reindex(orden_kpi))
     fig_k = go.Figure(go.Bar(x=por_kpi.values, y=por_kpi.index, orientation="h", marker_color=ROJO,
                              hovertemplate="%{y}: %{x} celdas no pasan<extra></extra>"))
@@ -170,8 +173,58 @@ with tabs[0]:
     if por_kpi.sum():
         st.plotly_chart(fig_k, width="stretch")
 
+# ------------------------------------------------------------------ gráficas por KPI
+with t_graf:
+    g1, g2, g3 = st.columns([1, 1, 2])
+    gran = g1.radio("Granularidad", ["Diaria", "Horaria"], horizontal=True,
+                    help="Diaria: promedio por día (Max* usa el máximo; RTWP según la casilla de 2 a 4 h). "
+                         "Horaria: cada hora del período.")
+    solo_fallas = g2.checkbox("Solo KPIs con fallas", value=False)
+    kpis_fallan = [k for k in orden_kpi if k in set(fallas["kpi"])]
+    sel_kpis = g3.multiselect("KPIs", orden_kpi, default=kpis_fallan if solo_fallas else orden_kpi)
+    st.caption("Cada línea es una celda, coloreada por su banda. La línea roja punteada es el umbral de KPIs_LTE "
+               "(una por cada valor distinto entre bandas). En el título: celdas que no pasan en el período.")
+    graficas = []
+    for kpi in sel_kpis:
+        r_k = ref[(ref.bloque == bloque) & (ref.kpi == kpi)]
+        if gran == "Diaria":
+            s_k = kv.evaluar_por_dia(filtro, ref, bloque, kpi, inicio, fin, horas_rtwp).rename(
+                columns={kv.COL_CELDA: "celda", "Día": "t"})
+        else:
+            s_k = kv.serie_horaria(filtro, ref, bloque, kpi, inicio, fin)
+        if s_k.empty:
+            continue
+        n_ko = int(((res.kpi == kpi) & (res.estado == "NO PASA")).sum())
+        fig = go.Figure()
+        for celda_k, g in s_k.sort_values("t").groupby("celda", sort=True):
+            b = g["Banda"].iloc[0]
+            fig.add_trace(go.Scatter(
+                x=g["t"], y=g["valor"], mode="lines+markers" if gran == "Diaria" else "lines", name=b,
+                legendgroup=b, showlegend=False, line=dict(width=1.5, color=COLOR_BANDA.get(b, GRIS)),
+                marker=dict(size=6), hovertemplate=f"{celda_k}<br>%{{x|%d/%m %H:%M}}: %{{y:,.2f}}<extra></extra>"))
+        for b in sorted(s_k["Banda"].unique(), key=lambda x: list(COLOR_BANDA).index(x) if x in COLOR_BANDA else 9):
+            fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines", name=f"Banda {b}",
+                                     line=dict(width=2, color=COLOR_BANDA.get(b, GRIS)), legendgroup=b))
+        umbrales = r_k[r_k.banda.isin(s_k["Banda"].unique())].groupby("umbral")["banda"].apply(lambda x: ", ".join(x))
+        for j, (u, bs) in enumerate(umbrales.items()):
+            fig.add_hline(y=u, line_dash="dash", line_color=ROJO, line_width=1.5,
+                          annotation_text=f"umbral {r_k.operador.iloc[0]} {u:g} ({bs})",
+                          annotation_position="top left" if j % 2 == 0 else "bottom right", annotation_font_color=ROJO, annotation_font_size=11)
+        estado_txt = f"✕ {n_ko} celdas no pasan" if n_ko else "✓ todas pasan"
+        fig.update_layout(title=dict(text=f"{kpi}  ·  {estado_txt}", font=dict(size=15)), height=340,
+                          margin=dict(l=10, r=10, t=50, b=10), hovermode="closest",
+                          yaxis_title=r_k.unidad.iloc[0], xaxis_title=None,
+                          legend=dict(orientation="h", y=-0.15, x=0))
+        graficas.append(fig)
+    if not graficas:
+        st.info("No hay datos para los KPIs seleccionados.")
+    for i in range(0, len(graficas), 2):
+        cols = st.columns(2)
+        for c, fig in zip(cols, graficas[i:i + 2]):
+            c.plotly_chart(fig, width="stretch")
+
 # ------------------------------------------------------------------ fallas
-with tabs[1]:
+with t_fal:
     if fallas.empty:
         st.success("Ninguna celda está fuera de umbral en el período seleccionado.")
     else:
@@ -194,7 +247,7 @@ with tabs[1]:
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 # ------------------------------------------------------------------ tendencia
-with tabs[2]:
+with t_ten:
     a, b = st.columns(2)
     celdas = sorted(res["celda"].unique())
     def_celda = fallas["celda"].iloc[0] if len(fallas) else celdas[0]
@@ -225,7 +278,7 @@ with tabs[2]:
             st.caption("La gráfica muestra todas las horas; la evaluación usa solo de 2 a 4 h.")
 
 # ------------------------------------------------------------------ diario
-with tabs[3]:
+with t_dia:
     kpi_d = st.selectbox("KPI", orden_kpi, index=orden_kpi.index(def_kpi), key="kpi_dia")
     dia = kv.evaluar_por_dia(filtro, ref, bloque, kpi_d, inicio, fin, horas_rtwp)
     if dia.empty:
@@ -244,7 +297,7 @@ with tabs[3]:
         st.plotly_chart(fig_d, width="stretch")
 
 # ------------------------------------------------------------------ referencia
-with tabs[4]:
+with t_ref:
     st.write(f"Fuente: **{ref_nombre}** · bloque {bloque}. Columna del archivo usada para cada KPI:")
     tabla = kv.referencia_ancha(ref, bloque)
     mapa = kv.mapear_columnas(ref[ref.bloque == bloque], datos)

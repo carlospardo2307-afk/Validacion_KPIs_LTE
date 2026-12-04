@@ -276,6 +276,20 @@ def evaluar_por_dia(datos, ref, bloque, kpi, inicio, fin, horas_rtwp=(2, 4)) -> 
     return d
 
 
+def serie_horaria(datos, ref, bloque, kpi, inicio, fin) -> pd.DataFrame:
+    """Valores horarios de un KPI por celda en el período: columnas celda, Banda, t, valor."""
+    r = ref[(ref["bloque"] == bloque) & (ref["kpi"] == kpi)]
+    if r.empty:
+        return pd.DataFrame()
+    col = mapear_columnas(r, datos).get(kpi)
+    if col is None:
+        return pd.DataFrame()
+    per = datos[(datos[COL_TIEMPO] >= inicio) & (datos[COL_TIEMPO] < fin)]
+    out = pd.DataFrame({"celda": per[COL_CELDA], "Banda": per["Banda"], "t": per[COL_TIEMPO],
+                        "valor": serie_kpi(per, col, kpi, r["unidad"].iloc[0])})
+    return out.dropna(subset=["valor"])
+
+
 def veredicto(res: pd.DataFrame) -> str:
     evaluados = res[res["estado"].isin(["PASA", "NO PASA"])]
     if evaluados.empty:
