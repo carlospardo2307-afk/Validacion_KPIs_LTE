@@ -1,0 +1,9 @@
+__pycache__/
+.pytest_cache/
+.venv/
+# No versionar exports de datos de red
+datos/
+*.csv
+LTE_*.xlsx
+# Umbrales de referencia: no versionar mientras el repositorio sea público
+referencia/*.xlsx
