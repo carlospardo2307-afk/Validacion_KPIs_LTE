@@ -1,6 +1,7 @@
-"""Dashboard de validación de KPIs LTE.
+"""Dashboard de validación de KPIs (LTE, UMTS y 5G).
 
-Cargue el export NPO Monitoring (Nokia) y se compara automáticamente contra KPIs_LTE.xlsx.
+Cargue el export NPO Monitoring (Nokia) y se compara automáticamente contra los umbrales de la tecnología
+elegida: referencia/KPIs_LTE.xlsx, KPIs_UMTS.xlsx o KPIs_5G.xlsx.
 Ejecutar:  streamlit run app.py
 """
 from __future__ import annotations
@@ -15,7 +16,9 @@ import streamlit as st
 
 import kpi_validator as kv
 
-REF_DEFECTO = Path(__file__).parent / "referencia" / "KPIs_LTE.xlsx"
+REF_DIR = Path(__file__).parent / "referencia"
+# Tecnología -> (etiqueta del botón, archivo de umbrales en referencia/)
+TECNOLOGIAS = {"LTE": ("LTE · 4G", "KPIs_LTE.xlsx"), "UMTS": ("UMTS · 3G", "KPIs_UMTS.xlsx"), "5G": ("5G · NR", "KPIs_5G.xlsx")}
 VERDE, ROJO, GRIS = "#0a7d1e", "#c42f30", "#8a8a8a"
 # Color por banda (paleta categórica validada, orden fijo: L, M, R, T, S)
 COLOR_BANDA = {"L": "#257de0", "M": "#f47230", "R": "#00b894", "T": "#f2a600", "S": "#ee7fac"}
@@ -34,10 +37,10 @@ def fmt(v, umbral=None, estado=None) -> str:
     return txt
 
 
-st.set_page_config(page_title="Validación KPIs LTE", page_icon="📶", layout="wide")
+st.set_page_config(page_title="Validación de KPIs", page_icon="📶", layout="wide")
 
 
-@st.cache_data(show_spinner="Leyendo KPIs_LTE…")
+@st.cache_data(show_spinner="Leyendo umbrales…")
 def leer_ref(datos: bytes) -> pd.DataFrame:
     return kv.cargar_referencia(datos)
 
@@ -52,47 +55,69 @@ with st.sidebar:
     st.header("1 · Archivo a validar")
     f_datos = st.file_uploader("Export NPO Monitoring (.xlsx o .csv)", type=["xlsx", "xlsm", "xls", "csv"])
 
-    st.header("2 · Referencia KPIs_LTE")
-    f_ref = st.file_uploader("Otro KPIs_LTE.xlsx (opcional)", type=["xlsx", "xls"],
-                             help="Si no carga uno, se usa referencia/KPIs_LTE.xlsx del repositorio.")
+datos, hoja, tec_det = None, "", None
+if f_datos is not None:
+    try:
+        datos, hoja = leer_datos(f_datos.getvalue(), f_datos.name)
+        tec_det = datos.attrs.get("tecnologia")
+    except ValueError as e:
+        st.error(f"No se pudo leer {f_datos.name}: {e}")
+        st.stop()
+
+with st.sidebar:
+    st.header("2 · Tecnología y umbrales")
+    tec = st.segmented_control(
+        "Tecnología", list(TECNOLOGIAS), format_func=lambda t: TECNOLOGIAS[t][0], selection_mode="single",
+        default=tec_det or "LTE", key=f"tec_{tec_det}",
+        help="Elige qué archivo de umbrales se usa. Al cargar un export se preselecciona según su columna de celda "
+             "(LNCEL → LTE, WCEL → UMTS, NRCEL → 5G).") or tec_det or "LTE"
+    if tec_det and tec != tec_det:
+        st.warning(f"El archivo parece de {TECNOLOGIAS[tec_det][0]} y está validando con umbrales de {TECNOLOGIAS[tec][0]}.")
+    arch_ref = TECNOLOGIAS[tec][1]
+    f_ref = st.file_uploader(f"Otro {arch_ref} (opcional)", type=["xlsx", "xls"], key=f"ref_{tec}",
+                             help=f"Si no carga uno, se usa referencia/{arch_ref} del repositorio.")
 
 try:
     if f_ref is not None:
         ref, ref_nombre = leer_ref(f_ref.getvalue()), f_ref.name
-    elif REF_DEFECTO.exists():
-        ref, ref_nombre = leer_ref(REF_DEFECTO.read_bytes()), "KPIs_LTE.xlsx (repositorio)"
+    elif (REF_DIR / arch_ref).exists():
+        ref, ref_nombre = leer_ref((REF_DIR / arch_ref).read_bytes()), f"{arch_ref} (repositorio)"
     else:
         ref, ref_nombre = None, ""
 except ValueError as e:
-    st.error(f"KPIs_LTE no es válido: {e}")
+    st.error(f"{arch_ref} no es válido: {e}")
     st.stop()
 
-st.title("Validación de KPIs LTE")
-st.caption("Versión 2026-12-04c · gráficas por KPI mejoradas")
+st.title(f"Validación de KPIs {TECNOLOGIAS[tec][0]}")
+st.caption("Versión 2026-12-04d · umbrales por tecnología (LTE, UMTS, 5G)")
 if ref is None:
-    st.warning("No hay referencia: cargue KPIs_LTE.xlsx en la barra lateral o guárdelo en referencia/KPIs_LTE.xlsx.")
+    st.warning(f"No hay referencia: cargue {arch_ref} en la barra lateral o guárdelo en referencia/{arch_ref}.")
     st.stop()
 
+tipo_ref = kv.tipo_referencia(ref)
+claves_ref = kv.claves_referencia(ref)
 bloques = sorted(ref["bloque"].unique())
 with st.sidebar:
+    escenario = None
+    if tipo_ref == "escenario":
+        escenario = st.radio("Escenario", claves_ref, horizontal=True,
+                             help=f"{arch_ref} tiene un umbral por escenario; se aplica a todas las celdas.")
     nombres_bloque = {b: f"Bloque {b} — {ref[ref.bloque == b].kpi.nunique()} KPIs" for b in bloques}
     bloque = st.radio("Juego de umbrales", bloques, format_func=nombres_bloque.get,
-                      help="KPIs_LTE trae la lista de KPIs repetida con umbrales distintos. "
+                      help=f"{arch_ref} trae la lista de KPIs repetida con umbrales distintos. "
                            "Bloque 1 = primera tabla del Excel, bloque 2 = segunda.") if len(bloques) > 1 else bloques[0]
 
-if f_datos is None:
-    st.info("⬅️ Cargue el archivo exportado del NPO en la barra lateral. Se compara automáticamente contra "
-            f"**{ref_nombre}** usando el umbral de la banda de cada celda (L, M, R, T, S).")
-    st.subheader(f"Umbrales de referencia · bloque {bloque}")
+COMO_UMBRAL = {"banda": "el umbral de la banda de cada celda (L, M, R, T, S según el sufijo de la celda)",
+               "escenario": f"el umbral del escenario {escenario}",
+               "unico": "un único umbral para todas las celdas"}[tipo_ref]
+if datos is None:
+    st.info(f"⬅️ Cargue el archivo exportado del NPO en la barra lateral. Se compara automáticamente contra "
+            f"**{ref_nombre}** usando {COMO_UMBRAL}.")
+    st.subheader(f"Umbrales de referencia {TECNOLOGIAS[tec][0]} · bloque {bloque}")
     st.dataframe(kv.referencia_ancha(ref, bloque), hide_index=True, width="stretch")
     st.stop()
 
-try:
-    datos, hoja = leer_datos(f_datos.getvalue(), f_datos.name)
-except ValueError as e:
-    st.error(f"No se pudo leer {f_datos.name}: {e}")
-    st.stop()
-
+datos = kv.asignar_criterio(datos, ref, escenario)
 t_min, t_max = datos[kv.COL_TIEMPO].min(), datos[kv.COL_TIEMPO].max()
 with st.sidebar:
     st.header("3 · Período y filtros")
@@ -106,7 +131,7 @@ with st.sidebar:
     sitios = sorted(datos[kv.COL_SITIO].dropna().astype(str).unique())
     sel_sitios = st.multiselect("Sitio", sitios, default=sitios)
     bandas = sorted(datos["Banda"].unique())
-    sel_bandas = st.multiselect("Banda", bandas, default=bandas)
+    sel_bandas = st.multiselect("Banda", bandas, default=bandas) if tipo_ref == "banda" else bandas
     agregacion = st.radio("Valor por celda", ["promedio", "peor"],
                           format_func={"promedio": "Promedio del período (Max* usa el máximo)",
                                        "peor": "Peor hora del período"}.get)
@@ -151,7 +176,7 @@ if faltan:
 
 orden_kpi = res.drop_duplicates("kpi").sort_values("orden")["kpi"].tolist()
 (t_mat, t_graf, t_fal, t_ten, t_dia, t_ref) = st.tabs(
-    ["Matriz celda × KPI", "Gráficas por KPI", f"Fallas ({len(fallas)})", "Tendencia horaria", "Evolución diaria", "KPIs_LTE"])
+    ["Matriz celda × KPI", "Gráficas por KPI", f"Fallas ({len(fallas)})", "Tendencia horaria", "Evolución diaria", f"Umbrales {tec}"])
 
 # ------------------------------------------------------------------ matriz
 with t_mat:
@@ -171,7 +196,7 @@ with t_mat:
                                          f"{ROJO if e == 'NO PASA' else VERDE if e == 'PASA' else GRIS}"), axis=None)
     st.dataframe(estilo, width="stretch", height=min(38 * (len(mat_txt) + 1) + 4, 760))
     st.caption("✓ pasa · ✕ no pasa · – sin datos en el período · ∅ la columna no está en el archivo. "
-               "El umbral aplicado depende de la banda de la celda (letra del sufijo: L, M, R, T, S).")
+               f"Umbral aplicado: {COMO_UMBRAL}.")
     if por_kpi.sum():
         st.plotly_chart(fig_k, width="stretch")
 
@@ -200,6 +225,7 @@ with t_graf:
         base = filtro[filtro[kv.COL_CELDA].isin(sel_cel) & (filtro[kv.COL_TIEMPO] >= x0) & (filtro[kv.COL_TIEMPO] < x1)]
         r_b = ref[ref.bloque == bloque]
         mapa_g = kv.mapear_columnas(r_b, datos)
+        crit_de = filtro.drop_duplicates(kv.COL_CELDA).set_index(kv.COL_CELDA)["Criterio"].to_dict()
         kpis_g = [k for k in orden_kpi if not solo_fallas or k in set(fallas["kpi"])]
         dias = max(1, (x1 - x0).days)
         for kpi in kpis_g:
@@ -219,8 +245,8 @@ with t_graf:
                     series[c] = s
             if not series:
                 continue
-            umb_cel = {c: r_k.loc[r_k.banda == kv.banda_de_celda(c), "umbral"].iloc[0]
-                       if (r_k.banda == kv.banda_de_celda(c)).any() else float("nan") for c in series}
+            umb_cel = {c: r_k.loc[r_k.banda == crit_de[c], "umbral"].iloc[0]
+                       if (r_k.banda == crit_de[c]).any() else float("nan") for c in series}
             umbrales = sorted({u for u in umb_cel.values() if pd.notna(u)})
             todos = pd.concat(series.values())
             # Escala: ajustada a los valores normales (percentil 2–98) + umbral, salvo "escala completa"
@@ -239,7 +265,7 @@ with t_graf:
                 else:
                     fig.add_hrect(y0=u, y1=y_hi, fillcolor=ROJO, opacity=0.07, line_width=0, layer="below")
             for u in umbrales:
-                bandas_u = ", ".join(sorted({kv.banda_de_celda(c) for c, x in umb_cel.items() if x == u}))
+                bandas_u = ", ".join(sorted({crit_de[c] for c, x in umb_cel.items() if x == u}))
                 txt = f"Umbral {op} {u:g}{pct}" + (f" (banda {bandas_u})" if len(umbrales) > 1 else "")
                 fig.add_hline(y=u, line=dict(color="#3d3d3d", width=2, dash="dash"),
                               annotation_text=txt, annotation_position="top left",
@@ -308,7 +334,7 @@ with t_graf:
             st.plotly_chart(fig, width="stretch", key=f"g_{kid}_{kpi}")
             st.divider()
         st.caption("Línea fina: valor horario · línea gruesa: promedio diario (Max* usa el máximo) · puntos rojos: horas fuera de "
-                   "umbral · franja roja: zona que no cumple · línea gris punteada: umbral de KPIs_LTE · línea roja vertical: "
+                   "umbral · franja roja: zona que no cumple · línea gris punteada: umbral de la referencia · línea roja vertical: "
                    "fecha MOS · ▼/▲: valores extremos fuera de la escala ajustada.")
 
 # ------------------------------------------------------------------ fallas
@@ -320,7 +346,7 @@ with t_fal:
         st.dataframe(
             vista.sort_values(["kpi", "celda"]), hide_index=True, width="stretch",
             column_config={
-                "kpi": "KPI", "kpi_id": "ID", "celda": "Celda", "banda": "Banda",
+                "kpi": "KPI", "kpi_id": "ID", "celda": "Celda", "banda": "Criterio" if tipo_ref != "banda" else "Banda",
                 "valor": st.column_config.NumberColumn("Valor", format="%.4f"),
                 "operador": "Op.", "umbral": st.column_config.NumberColumn("Umbral", format="%.2f"),
                 "unidad": "Unidad",
@@ -360,7 +386,7 @@ with t_ten:
                           title=f"{celda} · {kpi}")
         st.plotly_chart(fig, width="stretch")
         st.markdown(f"**{ICONO.get(fila.estado, '')} {fila.estado}** · valor {fmt(fila.valor, fila.umbral, fila.estado)} {fila.unidad} frente al umbral "
-                    f"{fila.operador} {fila.umbral:g} (banda {fila.banda}) · {fila.pct_ok:.0f}% de {fila.horas} horas dentro de umbral"
+                    f"{fila.operador} {fila.umbral:g} ({"banda " if tipo_ref == "banda" else ""}{fila.banda}) · {fila.pct_ok:.0f}% de {fila.horas} horas dentro de umbral"
                     if pd.notna(fila.valor) else f"**{fila.estado}**")
         if kv.es_rtwp(kpi, fila.unidad) and rtwp_madrugada:
             st.caption("La gráfica muestra todas las horas; la evaluación usa solo de 2 a 4 h.")

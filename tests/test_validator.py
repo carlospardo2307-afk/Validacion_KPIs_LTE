@@ -57,3 +57,32 @@ def test_horas_duplicadas_se_unen():
     pd.DataFrame(filas).to_excel(buf, sheet_name="Data", index=False)
     datos, _ = kv.cargar_mediciones(buf.getvalue(), "x.xlsx")
     assert len(datos) == 1 and datos["Average CQI"].iloc[0] == 9.0
+
+
+def _export(col_celda, col_sitio, celdas, kpis):
+    t = pd.date_range("2026-11-01", periods=24, freq="h")
+    filas = [{"Period start time": x, col_sitio: "SITIO", col_celda: c, **kpis[c]} for c in celdas for x in t]
+    buf = io.BytesIO()
+    pd.DataFrame(filas).to_excel(buf, sheet_name="Data", index=False)
+    return buf.getvalue()
+
+
+def test_umts_escenario():
+    ref = kv.cargar_referencia((REF.parent / "KPIs_UMTS.xlsx").read_bytes())
+    assert kv.tipo_referencia(ref) == "escenario" and kv.claves_referencia(ref) == ["Urbano", "Rural"]
+    datos, _ = kv.cargar_mediciones(_export("WCEL name", "WBTS name", ["W1"], {"W1": {"CSSR All": 96.0}}), "x.xlsx")
+    assert datos.attrs["tecnologia"] == "UMTS"
+    ini, fin = pd.Timestamp("2026-11-01"), pd.Timestamp("2026-11-02")
+    urb = kv.evaluar(kv.asignar_criterio(datos, ref, "Urbano"), ref, 1, ini, fin).set_index("kpi")
+    rur = kv.evaluar(kv.asignar_criterio(datos, ref, "Rural"), ref, 1, ini, fin).set_index("kpi")
+    assert urb.loc["CSSR All", "estado"] == "NO PASA"   # urbano >= 97
+    assert rur.loc["CSSR All", "estado"] == "PASA"      # rural >= 95
+
+
+def test_5g_umbral_unico():
+    ref = kv.cargar_referencia((REF.parent / "KPIs_5G.xlsx").read_bytes())
+    assert kv.tipo_referencia(ref) == "unico" and set(ref.bloque) == {1}
+    datos, _ = kv.cargar_mediciones(_export("NRCEL name", "NRBTS name", ["N1"], {"N1": {"Act RACH stp SR": 96.0}}), "x.xlsx")
+    assert datos.attrs["tecnologia"] == "5G"
+    res = kv.evaluar(kv.asignar_criterio(datos, ref), ref, 1, pd.Timestamp("2026-11-01"), pd.Timestamp("2026-11-02"))
+    assert res.set_index("kpi").loc["Act RACH stp SR", "estado"] == "PASA"  # >= 95

@@ -25,6 +25,9 @@ COL_TIEMPO = "Period start time"
 COL_SITIO = "LNBTS name"
 COL_CELDA = "LNCEL name"
 HOJAS_PREFERIDAS = ["Data", "Seguimientos"]
+# Nombre de la columna de celda / sitio en el export NetAct según la tecnología
+CELDA_POR_TEC = {"LNCEL name": "LTE", "WCEL name": "UMTS", "NRCEL name": "5G", "NRCELL name": "5G"}
+SITIO_ALTERNATIVOS = ["LNBTS name", "WBTS name", "NRBTS name", "MRBTS name", "RNC name"]
 
 
 def norm(texto) -> str:
@@ -42,15 +45,28 @@ def _a_bytes(archivo: IO | bytes | str) -> bytes | str:
 
 # --------------------------------------------------------------------------- referencia
 def cargar_referencia(archivo) -> pd.DataFrame:
-    """Lee KPIs_LTE.xlsx y lo devuelve en formato largo.
+    """Lee un archivo de umbrales (KPIs_LTE, KPIs_UMTS, KPIs_5G) y lo devuelve en formato largo.
 
-    Columnas de salida: bloque, orden, kpi, kpi_id, operador, unidad, banda, umbral.
-    Si un KPI aparece más de una vez, cada aparición es un bloque distinto
-    (bloque 1 = primera tabla, bloque 2 = segunda, ...).
+    Columnas de salida: bloque, orden, kpi, columna, kpi_id, operador, unidad, tipo, banda, umbral.
+      - kpi: nombre único dentro del bloque (si un nombre se repite se le agrega el KPI ID).
+      - columna: nombre del KPI tal como debe aparecer en el export de datos.
+      - tipo/banda: de qué depende el umbral:
+          'banda'     -> Sectores_L, Sectores_M, ... (LTE: letra del sufijo de la celda)
+          'escenario' -> Escenario_Urbano, Escenario_Rural (UMTS: lo elige el usuario)
+          'unico'     -> una sola columna Umbral (5G), banda = 'Todas'
+    Bloques: la lista de KPIs puede venir repetida con otros umbrales; un bloque nuevo empieza cada vez
+    que reaparece el primer KPI del archivo.
     """
     datos = _a_bytes(archivo)
     fuente = io.BytesIO(datos) if isinstance(datos, bytes) else datos
-    df = pd.read_excel(fuente, sheet_name=0)
+    crudo = pd.read_excel(fuente, sheet_name=0, header=None)
+    es_cab = crudo.head(30).map(norm).isin({"operador", "operator"}).any(axis=1)
+    if not es_cab.any():
+        raise ValueError("No se encontró la fila de encabezados (debe tener la columna 'Operador').")
+    f_cab = int(es_cab.idxmax())
+    df = crudo.iloc[f_cab + 1:].copy()
+    df.columns = [str(c).strip() if pd.notna(c) else f"_vacia{i}" for i, c in enumerate(crudo.iloc[f_cab])]
+    df = df.loc[:, [not c.startswith("_vacia") for c in df.columns]]
     cols = {norm(c): c for c in df.columns}
 
     def col(*nombres):
@@ -60,53 +76,71 @@ def cargar_referencia(archivo) -> pd.DataFrame:
                     return original
         return None
 
-    c_kpi = col("kpis", "kpi")
+    c_kpi = col("kpis", "kpi name", "kpi nombre", "kpi")
     c_op = col("operador", "operator")
     c_uni = col("unidades", "unidad", "unit")
     c_id = col("kpi id", "id")
     if c_kpi is None or c_op is None:
-        raise ValueError("KPIs_LTE debe tener las columnas 'Kpis' y 'Operador'.")
-    c_bandas = {b: col(f"sectores_{b.lower()}", f"sector_{b.lower()}") for b in BANDAS}
-    if not any(c_bandas.values()):
-        raise ValueError("KPIs_LTE debe tener columnas Sectores_L, Sectores_M, Sectores_R, Sectores_T, Sectores_S.")
+        raise ValueError("El archivo de umbrales debe tener las columnas 'Kpis' (o 'KPI NAME') y 'Operador'.")
 
-    df = df[df[c_kpi].notna()].copy()
+    umbrales: dict[str, str] = {}
+    tipo = None
+    for k, original in cols.items():
+        m = re.match(r"^(sectores?|escenarios?)[_ ]+(.+)$", k)
+        if m:
+            tipo = "banda" if m.group(1).startswith("sector") else "escenario"
+            clave = m.group(2).strip()
+            umbrales[clave.upper() if tipo == "banda" else clave.capitalize()] = original
+    if not umbrales:
+        c_u = col("umbral", "threshold")
+        if c_u is None:
+            raise ValueError("No se encontraron columnas de umbral (Sectores_X, Escenario_X o Umbral).")
+        tipo, umbrales = "unico", {"Todas": c_u}
+
+    df = df[df[c_kpi].notna() & df[c_kpi].astype(str).str.strip().ne("")].copy()
     df["_kpi"] = df[c_kpi].astype(str).str.strip()
-    df["bloque"] = df.groupby(df["_kpi"].map(norm)).cumcount() + 1
+    primero = norm(df["_kpi"].iloc[0])
+    df["bloque"] = df["_kpi"].map(norm).eq(primero).cumsum()
     df["orden"] = df.groupby("bloque").cumcount()
+    df["_id"] = df[c_id].map(lambda x: str(x).strip() if pd.notna(x) else "") if c_id else ""
+    rep = df.groupby(["bloque", df["_kpi"].map(norm)])["_kpi"].transform("size") > 1
+    df["_label"] = np.where(rep, df["_kpi"] + " [" + df["_id"].where(df["_id"] != "", df["orden"].astype(str)) + "]", df["_kpi"])
 
     filas = []
     for _, r in df.iterrows():
-        for b, c in c_bandas.items():
-            if c is None:
-                continue
-            umbral = pd.to_numeric(r[c], errors="coerce")
-            filas.append(
-                {
-                    "bloque": int(r["bloque"]),
-                    "orden": int(r["orden"]),
-                    "kpi": r["_kpi"],
-                    "kpi_id": str(r[c_id]).strip() if c_id and pd.notna(r[c_id]) else "",
-                    "operador": str(r[c_op]).strip(),
-                    "unidad": str(r[c_uni]).strip() if c_uni and pd.notna(r[c_uni]) else "",
-                    "banda": b,
-                    "umbral": umbral,
-                }
-            )
+        for clave, c in umbrales.items():
+            filas.append({
+                "bloque": int(r["bloque"]), "orden": int(r["orden"]), "kpi": r["_label"], "columna": r["_kpi"],
+                "kpi_id": r["_id"], "operador": str(r[c_op]).strip(),
+                "unidad": str(r[c_uni]).strip() if c_uni and pd.notna(r[c_uni]) else "",
+                "tipo": tipo, "banda": clave, "umbral": pd.to_numeric(r[c], errors="coerce"),
+            })
     ref = pd.DataFrame(filas)
     malos = sorted(set(ref.loc[~ref["operador"].isin(OPERADORES), "operador"]))
     if malos:
-        raise ValueError(f"Operadores no reconocidos en KPIs_LTE: {malos}")
+        raise ValueError(f"Operadores no reconocidos en el archivo de umbrales: {malos}")
     return ref
+
+
+def tipo_referencia(ref: pd.DataFrame) -> str:
+    return str(ref["tipo"].iloc[0]) if "tipo" in ref and len(ref) else "banda"
+
+
+def claves_referencia(ref: pd.DataFrame) -> list[str]:
+    """Columnas de umbral en el orden del archivo (p. ej. L, M, R, T, S o Urbano, Rural)."""
+    return list(dict.fromkeys(ref["banda"]))
 
 
 def referencia_ancha(ref: pd.DataFrame, bloque: int) -> pd.DataFrame:
     """Vista tabla (como el Excel original) de un bloque de la referencia."""
     r = ref[ref["bloque"] == bloque]
-    t = r.pivot_table(index=["orden", "kpi", "kpi_id", "operador", "unidad"], columns="banda", values="umbral", aggfunc="first")
-    t = t.reindex(columns=[b for b in BANDAS if b in t.columns]).reset_index().drop(columns="orden")
+    claves = claves_referencia(r)
+    base = r.drop_duplicates("orden")[["orden", "kpi", "kpi_id", "operador", "unidad"]].set_index("orden")
+    piv = r.pivot(index="orden", columns="banda", values="umbral").reindex(columns=claves)
+    t = base.join(piv).sort_index().reset_index(drop=True)
     t.columns.name = None
-    return t.rename(columns={b: f"Sectores_{b}" for b in BANDAS})
+    prefijo = {"banda": "Sectores_", "escenario": "Escenario_", "unico": ""}[tipo_referencia(r)]
+    return t.rename(columns={c: ("Umbral" if prefijo == "" else f"{prefijo}{c}") for c in claves})
 
 
 # --------------------------------------------------------------------------- mediciones
@@ -137,16 +171,16 @@ def cargar_mediciones(archivo, nombre: str = "") -> tuple[pd.DataFrame, str]:
         if hoja is None:
             for h in xl.sheet_names:
                 cab = xl.parse(h, header=None, nrows=15)
-                if cab.map(norm).eq(norm(COL_CELDA)).any().any():
+                if cab.map(norm).isin(_CELDAS_N).any().any():
                     hoja = h
                     break
         if hoja is None:
-            raise ValueError("No se encontró ninguna hoja con la columna 'LNCEL name'.")
+            raise ValueError("No se encontró ninguna hoja con columna de celda (LNCEL name, WCEL name o NRCEL name).")
         crudo = xl.parse(hoja, header=None)
 
-    es_cab = crudo.head(30).map(norm).eq(norm(COL_CELDA)).any(axis=1)
+    es_cab = crudo.head(30).map(norm).isin(_CELDAS_N).any(axis=1)
     if not es_cab.any():
-        raise ValueError(f"La hoja '{hoja}' no tiene la columna 'LNCEL name'.")
+        raise ValueError(f"La hoja '{hoja}' no tiene columna de celda (LNCEL name, WCEL name o NRCEL name).")
     fila = int(es_cab.idxmax())
     nombres = [str(c).strip() if pd.notna(c) else "" for c in crudo.iloc[fila]]
     cuerpo = crudo.iloc[fila + 1 :].reset_index(drop=True)
@@ -162,8 +196,12 @@ def cargar_mediciones(archivo, nombre: str = "") -> tuple[pd.DataFrame, str]:
             columnas[n] = s
     df = pd.DataFrame(columnas)
 
-    req = {norm(COL_TIEMPO): COL_TIEMPO, norm(COL_CELDA): COL_CELDA, norm(COL_SITIO): COL_SITIO}
+    col_celda = next(c for c in df.columns if norm(c) in _CELDAS_N)
+    tecnologia = CELDA_POR_TEC[next(k for k in CELDA_POR_TEC if norm(k) == norm(col_celda))]
+    col_sitio = next((c for a in SITIO_ALTERNATIVOS for c in df.columns if norm(c) == norm(a)), None)
+    req = {norm(COL_TIEMPO): COL_TIEMPO}
     df = df.rename(columns={c: req[norm(c)] for c in df.columns if norm(c) in req})
+    df = df.rename(columns={col_celda: COL_CELDA, **({col_sitio: COL_SITIO} if col_sitio else {})})
     if COL_TIEMPO not in df:
         raise ValueError("Falta la columna 'Period start time'.")
     df[COL_TIEMPO] = _a_fecha(df[COL_TIEMPO])
@@ -176,7 +214,13 @@ def cargar_mediciones(archivo, nombre: str = "") -> tuple[pd.DataFrame, str]:
     if df.duplicated([COL_CELDA, COL_TIEMPO]).any():
         df = df.groupby([COL_CELDA, COL_TIEMPO], as_index=False, sort=False).first()
     df["Banda"] = df[COL_CELDA].map(banda_de_celda)
-    return df.reset_index(drop=True), hoja
+    df = df.reset_index(drop=True)
+    df.attrs["tecnologia"] = tecnologia
+    df.attrs["columna_celda"] = col_celda
+    return df, hoja
+
+
+_CELDAS_N = {norm(c) for c in CELDA_POR_TEC}
 
 
 def banda_de_celda(celda: str) -> str:
@@ -188,7 +232,28 @@ def banda_de_celda(celda: str) -> str:
 def mapear_columnas(ref: pd.DataFrame, datos: pd.DataFrame) -> dict[str, str | None]:
     """KPI de la referencia -> columna del archivo de datos (None si no existe)."""
     por_norma = {norm(c): c for c in datos.columns}
-    return {k: por_norma.get(norm(k)) for k in ref["kpi"].unique()}
+    out = {}
+    for _, r in ref.drop_duplicates("kpi").iterrows():
+        nombre = r["columna"] if "columna" in r else r["kpi"]
+        c = por_norma.get(norm(nombre))
+        if c is None and r.get("kpi_id"):  # respaldo: encabezado que contiene el KPI ID (p. ej. 'RNC_183c ...')
+            kid = norm(r["kpi_id"])
+            c = next((orig for n, orig in por_norma.items() if re.search(rf"(^|[^a-z0-9]){re.escape(kid)}([^a-z0-9]|$)", n)), None)
+        out[r["kpi"]] = c
+    return out
+
+
+def asignar_criterio(datos: pd.DataFrame, ref: pd.DataFrame, escenario: str | None = None) -> pd.DataFrame:
+    """Columna 'Criterio' = clave de umbral de cada fila: la banda (LTE), el escenario elegido (UMTS) o 'Todas' (5G)."""
+    d = datos.copy()
+    t = tipo_referencia(ref)
+    if t == "banda":
+        d["Criterio"] = d["Banda"]
+    elif t == "escenario":
+        d["Criterio"] = escenario or claves_referencia(ref)[0]
+    else:
+        d["Criterio"] = "Todas"
+    return d
 
 
 def es_rtwp(kpi: str, unidad: str = "") -> bool:
@@ -222,7 +287,8 @@ def evaluar(
     per = datos[(datos[COL_TIEMPO] >= inicio) & (datos[COL_TIEMPO] < fin)]
     filas = []
     kpis = r.drop_duplicates("kpi").sort_values("orden")
-    for (sitio, celda, banda), g in per.groupby([COL_SITIO, COL_CELDA, "Banda"], sort=True):
+    crit = "Criterio" if "Criterio" in per.columns else "Banda"
+    for (sitio, celda, banda), g in per.groupby([COL_SITIO, COL_CELDA, crit], sort=True):
         for _, k in kpis.iterrows():
             fila_u = r[(r["kpi"] == k["kpi"]) & (r["banda"] == banda)]
             umbral = fila_u["umbral"].iloc[0] if len(fila_u) else np.nan
@@ -273,7 +339,8 @@ def evaluar_por_dia(datos, ref, bloque, kpi, inicio, fin, horas_rtwp=(2, 4)) -> 
     per["_v"] = serie_kpi(per, col, kpi, unidad)
     per["Día"] = per[COL_TIEMPO].dt.normalize()
     fn = "max" if norm(kpi).startswith("max") else "mean"
-    d = per.groupby([COL_CELDA, "Banda", "Día"])["_v"].agg(fn).reset_index(name="valor").dropna()
+    crit = "Criterio" if "Criterio" in per.columns else "Banda"
+    d = per.groupby([COL_CELDA, crit, "Día"])["_v"].agg(fn).reset_index(name="valor").dropna().rename(columns={crit: "Banda"})
     umb = r.set_index("banda")["umbral"]
     d["umbral"] = d["Banda"].map(umb)
     d["pasa"] = [OPERADORES[opn](v, u) if pd.notna(u) else np.nan for v, u in zip(d["valor"], d["umbral"])]
@@ -289,7 +356,8 @@ def serie_horaria(datos, ref, bloque, kpi, inicio, fin) -> pd.DataFrame:
     if col is None:
         return pd.DataFrame()
     per = datos[(datos[COL_TIEMPO] >= inicio) & (datos[COL_TIEMPO] < fin)]
-    out = pd.DataFrame({"celda": per[COL_CELDA], "Banda": per["Banda"], "t": per[COL_TIEMPO],
+    crit = "Criterio" if "Criterio" in per.columns else "Banda"
+    out = pd.DataFrame({"celda": per[COL_CELDA], "Banda": per[crit], "t": per[COL_TIEMPO],
                         "valor": serie_kpi(per, col, kpi, r["unidad"].iloc[0])})
     return out.dropna(subset=["valor"])
 
