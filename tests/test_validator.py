@@ -48,3 +48,12 @@ def test_evaluacion_por_banda_y_rtwp():
     # antena en 0 = no instalada -> sin datos, no falla
     assert res.loc[("SITIO-1_L1", "AVG_RTWP_RX_ANT_3 (M8005C308)"), "estado"] == "SIN DATOS"
     assert res.loc[("SITIO-1_L1", "Data RB stp SR"), "estado"] == "SIN COLUMNA"
+
+
+def test_horas_duplicadas_se_unen():
+    filas = [{"Period start time": pd.Timestamp("2026-11-01 01:00"), "LNBTS name": "S", "LNCEL name": "S_L1", "Average CQI": None, "RACH Stp Completion SR": 99},
+             {"Period start time": pd.Timestamp("2026-11-01 01:00"), "LNBTS name": "S", "LNCEL name": "S_L1", "Average CQI": 9.0, "RACH Stp Completion SR": 99}]
+    buf = io.BytesIO()
+    pd.DataFrame(filas).to_excel(buf, sheet_name="Data", index=False)
+    datos, _ = kv.cargar_mediciones(buf.getvalue(), "x.xlsx")
+    assert len(datos) == 1 and datos["Average CQI"].iloc[0] == 9.0

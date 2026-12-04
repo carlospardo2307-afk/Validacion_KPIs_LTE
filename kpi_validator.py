@@ -171,6 +171,10 @@ def cargar_mediciones(archivo, nombre: str = "") -> tuple[pd.DataFrame, str]:
     df[COL_CELDA] = df[COL_CELDA].astype(str).str.strip()
     if COL_SITIO not in df:
         df[COL_SITIO] = df[COL_CELDA].str.rsplit("_", n=1).str[0]
+    # El export puede repetir una misma celda/hora (p. ej. dos extracciones pegadas): se unen en una sola fila
+    # tomando el primer valor no vacío de cada columna, para que ninguna hora cuente doble.
+    if df.duplicated([COL_CELDA, COL_TIEMPO]).any():
+        df = df.groupby([COL_CELDA, COL_TIEMPO], as_index=False, sort=False).first()
     df["Banda"] = df[COL_CELDA].map(banda_de_celda)
     return df.reset_index(drop=True), hoja
 

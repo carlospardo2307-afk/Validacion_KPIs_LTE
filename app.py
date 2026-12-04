@@ -68,7 +68,7 @@ except ValueError as e:
     st.stop()
 
 st.title("Validación de KPIs LTE")
-st.caption("Versión 2026-12-04b · «Gráficas por KPI» estilo Excel (celda, umbral y fecha MOS)")
+st.caption("Versión 2026-12-04c · gráficas por KPI mejoradas")
 if ref is None:
     st.warning("No hay referencia: cargue KPIs_LTE.xlsx en la barra lateral o guárdelo en referencia/KPIs_LTE.xlsx.")
     st.stop()
@@ -179,64 +179,137 @@ with t_mat:
 with t_graf:
     celdas_all = sorted(filtro[kv.COL_CELDA].unique())
     def_cel = [fallas["celda"].iloc[0]] if len(fallas) else celdas_all[:1]
-    g1, g2, g3 = st.columns([2, 1, 1])
-    sel_cel = g1.multiselect("LNCEL name", celdas_all, default=def_cel, max_selections=8,
-                             help="Como el filtro de celdas del Excel. Hasta 8 celdas a la vez.")
+    g1, g2, g3 = st.columns([2, 1, 1.3])
+    sel_cel = g1.multiselect("LNCEL name", celdas_all, default=def_cel, max_selections=4,
+                             help="Como el filtro de celdas del Excel. Hasta 4 celdas para que la gráfica se lea bien.")
     fecha_mos = g2.date_input("Fecha MOS (línea roja)", value=inicio.date(), min_value=t_min.date(), max_value=t_max.date(),
                               help="Por defecto, el inicio del período evaluado.")
-    rango_g = g3.radio("Eje de tiempo", ["Todo el archivo", "Solo período evaluado"])
-    solo_fallas = st.checkbox("Mostrar solo KPIs con fallas", value=False)
+    rango_g = g3.radio("Eje de tiempo", ["7 días antes del MOS → fin del período", "Solo período evaluado", "Todo el archivo"])
+    o1, o2, o3 = st.columns(3)
+    solo_fallas = o1.checkbox("Solo KPIs con fallas", value=False)
+    ver_diario = o2.checkbox("Promedio diario (línea gruesa)", value=True)
+    escala_completa = o3.checkbox("Escala completa", value=False,
+                                  help="Desmarcado: la escala se ajusta a los valores normales y los extremos se marcan "
+                                       "con ▼/▲ rojos en el borde (pase el mouse para ver su valor real).")
     if not sel_cel:
         st.info("Seleccione al menos una celda.")
     else:
-        base = filtro[filtro[kv.COL_CELDA].isin(sel_cel)]
-        if rango_g == "Solo período evaluado":
-            base = base[(base[kv.COL_TIEMPO] >= inicio) & (base[kv.COL_TIEMPO] < fin)]
+        mos = pd.Timestamp(fecha_mos)
+        x0 = {"Solo período evaluado": inicio, "Todo el archivo": t_min}.get(rango_g, mos - pd.Timedelta(days=7))
+        x1 = t_max + pd.Timedelta(hours=1) if rango_g == "Todo el archivo" else fin
+        base = filtro[filtro[kv.COL_CELDA].isin(sel_cel) & (filtro[kv.COL_TIEMPO] >= x0) & (filtro[kv.COL_TIEMPO] < x1)]
         r_b = ref[ref.bloque == bloque]
         mapa_g = kv.mapear_columnas(r_b, datos)
         kpis_g = [k for k in orden_kpi if not solo_fallas or k in set(fallas["kpi"])]
-        mos = pd.Timestamp(fecha_mos)
+        dias = max(1, (x1 - x0).days)
         for kpi in kpis_g:
             col = mapa_g.get(kpi)
             r_k = r_b[r_b.kpi == kpi]
             if col is None or r_k.empty:
                 continue
             op, uni, kid = r_k.operador.iloc[0], r_k.unidad.iloc[0], r_k.kpi_id.iloc[0]
-            bandas_sel = sorted({kv.banda_de_celda(c) for c in sel_cel})
-            umb = r_k[r_k.banda.isin(bandas_sel)].groupby("umbral")["banda"].apply(lambda x: ", ".join(x))
+            fn_op = kv.OPERADORES[op]
             pct = "%" if "%" in uni else ""
-            titulo_u = " / ".join(f"{bs} {op} {u:g}{pct}" for u, bs in umb.items()) if len(umb) > 1 else \
-                (f"{op} {umb.index[0]:g}{pct}" if len(umb) else "sin umbral")
+            series = {}
+            for c in sel_cel:
+                g = base[base[kv.COL_CELDA] == c].sort_values(kv.COL_TIEMPO)
+                s = pd.Series(kv.serie_kpi(g, col, kpi, uni).values, index=g[kv.COL_TIEMPO].values).dropna()
+                s = s.groupby(level=0).mean()  # horas repetidas en el export: se promedian
+                if len(s):
+                    series[c] = s
+            if not series:
+                continue
+            umb_cel = {c: r_k.loc[r_k.banda == kv.banda_de_celda(c), "umbral"].iloc[0]
+                       if (r_k.banda == kv.banda_de_celda(c)).any() else float("nan") for c in series}
+            umbrales = sorted({u for u in umb_cel.values() if pd.notna(u)})
+            todos = pd.concat(series.values())
+            # Escala: ajustada a los valores normales (percentil 2–98) + umbral, salvo "escala completa"
+            lo_d, hi_d = (todos.min(), todos.max()) if escala_completa else (todos.quantile(0.02), todos.quantile(0.98))
+            lo, hi = min([lo_d] + umbrales), max([hi_d] + umbrales)
+            pad = (hi - lo) * 0.12 or max(abs(hi) * 0.01, 0.5)
+            y_lo, y_hi = lo - pad, hi + pad
+            if pct and hi <= 100:
+                y_hi = min(y_hi, 100 + pad * 0.6)
+
             fig = go.Figure()
-            for i, celda_g in enumerate(sel_cel):
-                g = base[base[kv.COL_CELDA] == celda_g].sort_values(kv.COL_TIEMPO)
-                y = kv.serie_kpi(g, col, kpi, uni)
-                corto = celda_g.rsplit("_", 1)[-1]
-                fig.add_trace(go.Scatter(x=g[kv.COL_TIEMPO], y=y, mode="lines", name=f"{corto} - {kpi}",
-                                         line=dict(width=2, color=PALETA[i % len(PALETA)]), connectgaps=False,
-                                         hovertemplate=f"{celda_g}<br>%{{x|%d/%m/%Y %H:%M}}: %{{y:,.2f}} {uni}<extra></extra>"))
-            for u, bs in umb.items():
-                etiqueta = (f"{sel_cel[0].rsplit('_', 1)[-1]} - {op} {u:g}" if len(sel_cel) == 1 else f"Banda {bs} - {op} {u:g}")
-                fig.add_trace(go.Scatter(x=[base[kv.COL_TIEMPO].min(), base[kv.COL_TIEMPO].max()], y=[u, u], mode="lines",
-                                         name=etiqueta, line=dict(color="#6b6b6b", width=1.5, dash="dash"), hoverinfo="skip"))
-            if base[kv.COL_TIEMPO].min() <= mos <= base[kv.COL_TIEMPO].max():
-                fig.add_shape(type="line", x0=mos, x1=mos, y0=0, y1=1, yref="paper",
-                              line=dict(color=ROJO, width=2.5, dash="dash"))
-                fig.add_annotation(x=mos, y=1, yref="paper", text="MOS", showarrow=False, yanchor="bottom",
-                                   font=dict(color=ROJO, size=11))
-            n_ko = int(((res.kpi == kpi) & (res.estado == "NO PASA") & (res.celda.isin(sel_cel))).sum())
-            marca = f"   ✕ {n_ko} no pasa" if n_ko else "   ✓ pasa"
+            if len(umbrales) == 1:  # zona fuera de umbral sombreada en rojo
+                u = umbrales[0]
+                if op in (">=", ">"):
+                    fig.add_hrect(y0=y_lo, y1=u, fillcolor=ROJO, opacity=0.07, line_width=0, layer="below")
+                else:
+                    fig.add_hrect(y0=u, y1=y_hi, fillcolor=ROJO, opacity=0.07, line_width=0, layer="below")
+            for u in umbrales:
+                bandas_u = ", ".join(sorted({kv.banda_de_celda(c) for c, x in umb_cel.items() if x == u}))
+                txt = f"Umbral {op} {u:g}{pct}" + (f" (banda {bandas_u})" if len(umbrales) > 1 else "")
+                fig.add_hline(y=u, line=dict(color="#3d3d3d", width=2, dash="dash"),
+                              annotation_text=txt, annotation_position="top left",
+                              annotation_font=dict(size=12, color="#3d3d3d"), annotation_bgcolor="rgba(255,255,255,.85)")
+            fuera = []
+            for i, (c, s) in enumerate(series.items()):
+                color, corto, u = PALETA[i % len(PALETA)], c.rsplit("_", 1)[-1], umb_cel[c]
+                # reindexar por hora para que los huecos de datos se vean como huecos
+                s_h = s.reindex(pd.date_range(s.index.min(), s.index.max(), freq="h"))
+                fig.add_trace(go.Scatter(
+                    x=s_h.index, y=s_h.clip(y_lo, y_hi), mode="lines", name=f"{corto} · horario",
+                    line=dict(width=1.3 if ver_diario else 2, color=color), opacity=0.45 if ver_diario else 1,
+                    customdata=s_h.values, legendgroup=c, connectgaps=False,
+                    hovertemplate=f"{corto} %{{x|%d/%m %H:%M}}: %{{customdata:,.2f}} {uni}<extra></extra>"))
+                s_eval = s  # horas que cuenta la evaluación (RTWP: solo de 2 a 4 h si está marcado)
+                if horas_rtwp and kv.es_rtwp(kpi, uni):
+                    s_eval = s[(s.index.hour >= horas_rtwp[0]) & (s.index.hour <= horas_rtwp[1])]
+                if ver_diario:
+                    d = s_eval.groupby(s_eval.index.normalize()).agg("max" if kv.norm(kpi).startswith("max") else "mean")
+                    fig.add_trace(go.Scatter(
+                        x=d.index + pd.Timedelta(hours=12), y=d.clip(y_lo, y_hi), mode="lines+markers",
+                        name=f"{corto} · promedio diario", line=dict(width=3.5, color=color),
+                        marker=dict(size=8, color=color, line=dict(width=1.5, color="white")), legendgroup=c,
+                        customdata=d.values, hovertemplate=f"{corto} día %{{x|%d/%m}}: %{{customdata:,.2f}} {uni}<extra></extra>"))
+                if pd.notna(u):  # horas que no cumplen: punto rojo
+                    ko = s_eval[~fn_op(s_eval, u)]
+                    if len(ko):
+                        fig.add_trace(go.Scatter(
+                            x=ko.index, y=ko.clip(y_lo, y_hi), mode="markers", name=f"{corto} · hora fuera de umbral",
+                            marker=dict(size=7, color=ROJO, symbol="circle", line=dict(width=1, color="white")),
+                            customdata=ko.values, legendgroup=c,
+                            hovertemplate=f"{corto} %{{x|%d/%m %H:%M}}: %{{customdata:,.2f}} {uni} ✕<extra></extra>"))
+                fuera += [(t, v) for t, v in s.items() if v < y_lo or v > y_hi]
+            if fuera:
+                ft, fv = zip(*fuera)
+                fig.add_trace(go.Scatter(
+                    x=list(ft), y=[y_lo if v < y_lo else y_hi for v in fv], mode="markers", name="Valor fuera de escala",
+                    marker=dict(symbol=["triangle-down" if v < y_lo else "triangle-up" for v in fv], size=11, color=ROJO),
+                    customdata=list(fv), hovertemplate="%{x|%d/%m %H:%M}: %{customdata:,.2f} " + uni + " (fuera de escala)<extra></extra>"))
+            if x0 <= mos <= x1:
+                fig.add_vline(x=mos, line=dict(color=ROJO, width=2.5, dash="dash"))
+                fig.add_annotation(x=mos, y=1.0, yref="paper", text=f"<b>MOS {mos:%d/%m}</b>", showarrow=False,
+                                   yanchor="bottom", font=dict(color=ROJO, size=12))
+            # Resumen del período evaluado para el título
+            rr = res[(res.kpi == kpi) & res.celda.isin(sel_cel)]
+            partes = []
+            for _, x in rr.iterrows():
+                if pd.notna(x.valor):
+                    ic = "✓" if x.estado == "PASA" else "✕" if x.estado == "NO PASA" else "–"
+                    cl = VERDE if x.estado == "PASA" else ROJO if x.estado == "NO PASA" else GRIS
+                    partes.append(f"<span style='color:{cl}'>{ic} {x.celda.rsplit('_', 1)[-1]}: {fmt(x.valor, x.umbral, x.estado)}{pct}"
+                                  f" · {x.pct_ok:.0f}% h en umbral</span>")
+            u_txt = " / ".join(f"{op} {u:g}{pct}" for u in umbrales) or "sin umbral"
+            if horas_rtwp and kv.es_rtwp(kpi, uni):
+                u_txt += f", evaluado de {horas_rtwp[0]} a {horas_rtwp[1]} h"
             fig.update_layout(
-                title=dict(text=f"<b>{kid}-{kpi} ({titulo_u})</b><span style='font-size:12px;color:{ROJO if n_ko else VERDE}'>{marca}</span>",
-                           x=0.5, xanchor="center", font=dict(size=15)),
-                height=360, margin=dict(l=10, r=10, t=56, b=10), hovermode="x unified",
-                yaxis=dict(title=uni, gridcolor="#e4e4e4"),
-                xaxis=dict(tickformat="%d/%m/%Y %H:%M", tickangle=-90, nticks=18, gridcolor="#f0f0f0", showline=True, linecolor="#c2c2c2"),
-                legend=dict(orientation="v", x=1.01, y=0.5, xanchor="left", font=dict(size=11)),
-                plot_bgcolor="white")
+                title=dict(text=f"<b>{kid} - {kpi} ({u_txt})</b><br><span style='font-size:13px'>"
+                                f"Período evaluado: {' &nbsp; '.join(partes)}</span>", x=0.01, xanchor="left", font=dict(size=17)),
+                height=430, margin=dict(l=10, r=20, t=88, b=10), hovermode="closest", plot_bgcolor="white",
+                font=dict(size=13),
+                yaxis=dict(title=uni, range=[y_lo, y_hi], gridcolor="#ececec", zeroline=False, showline=True,
+                           linecolor="#bdbdbd", tickformat=",.4~g", ticks="outside"),
+                xaxis=dict(range=[x0, x1], tickformat="%d/%m", dtick=86400000 * (1 if dias <= 16 else 2 if dias <= 32 else 4),
+                           tickangle=0, gridcolor="#f2f2f2", showline=True, linecolor="#bdbdbd", ticks="outside"),
+                legend=dict(orientation="h", x=0, y=-0.12, yanchor="top", font=dict(size=12)))
             st.plotly_chart(fig, width="stretch", key=f"g_{kid}_{kpi}")
-        st.caption("Línea continua: valor horario de cada celda. Línea gris punteada: umbral de KPIs_LTE para su banda. "
-                   "Línea roja vertical: fecha MOS. ✓/✕: resultado de la celda en el período evaluado.")
+            st.divider()
+        st.caption("Línea fina: valor horario · línea gruesa: promedio diario (Max* usa el máximo) · puntos rojos: horas fuera de "
+                   "umbral · franja roja: zona que no cumple · línea gris punteada: umbral de KPIs_LTE · línea roja vertical: "
+                   "fecha MOS · ▼/▲: valores extremos fuera de la escala ajustada.")
 
 # ------------------------------------------------------------------ fallas
 with t_fal:
