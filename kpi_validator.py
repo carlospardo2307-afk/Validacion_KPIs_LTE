@@ -28,6 +28,11 @@ HOJAS_PREFERIDAS = ["Data", "Seguimientos"]
 # Nombre de la columna de celda / sitio en el export NetAct según la tecnología
 CELDA_POR_TEC = {"LNCEL name": "LTE", "WCEL name": "UMTS", "NRCEL name": "5G", "NRCELL name": "5G"}
 SITIO_ALTERNATIVOS = ["LNBTS name", "WBTS name", "NRBTS name", "MRBTS name", "RNC name"]
+# Reportes de otro formato (p. ej. 'Report_002_On_Air_3G_..._sector_name_hour'): columna 'Cell' + 'Date'
+CELDA_GENERICAS = ["Cell", "Cell name", "Sector", "Sector name", "Celda"]
+TIEMPO_ALTERNATIVOS = ["Period start time", "Date", "Fecha", "Time", "Start time", "Datetime", "Fecha hora"]
+# Prefijo del KPI ID en los encabezados -> tecnología (para reportes con columna de celda genérica)
+TEC_POR_PREFIJO = {"rnc_": "UMTS", "lte_": "LTE", "nr_": "5G"}
 
 
 def norm(texto) -> str:
@@ -159,7 +164,11 @@ def _a_fecha(serie: pd.Series) -> pd.Series:
     num = pd.to_numeric(serie, errors="coerce")
     if num.notna().mean() > 0.9:  # serial de Excel
         return pd.to_datetime("1899-12-30") + pd.to_timedelta(num, unit="D")
-    return pd.to_datetime(serie, errors="coerce", dayfirst=False)
+    txt = serie.astype(str).str.strip()
+    partes = txt.str.extract(r"^(\d{1,2})[/-](\d{1,2})[/-]\d{4}").astype(float)
+    # dd/mm/aaaa si algún primer número pasa de 12 (o ninguno del segundo lo hace)
+    dia_primero = bool((partes[0] > 12).any() or not (partes[1] > 12).any()) if partes.notna().any().any() else False
+    return pd.to_datetime(txt, errors="coerce", dayfirst=dia_primero, format="mixed")
 
 
 def cargar_mediciones(archivo, nombre: str = "") -> tuple[pd.DataFrame, str]:
@@ -176,7 +185,7 @@ def cargar_mediciones(archivo, nombre: str = "") -> tuple[pd.DataFrame, str]:
     else:
         fuente = io.BytesIO(datos) if isinstance(datos, bytes) else datos
         xl = pd.ExcelFile(fuente)
-        hoja = next((h for h in HOJAS_PREFERIDAS if h in xl.sheet_names), None)
+        hoja = next((h for p in HOJAS_PREFERIDAS for h in xl.sheet_names if norm(h) == norm(p)), None)
         if hoja is None:
             for h in xl.sheet_names:
                 cab = xl.parse(h, header=None, nrows=15)
@@ -184,12 +193,12 @@ def cargar_mediciones(archivo, nombre: str = "") -> tuple[pd.DataFrame, str]:
                     hoja = h
                     break
         if hoja is None:
-            raise ValueError("No se encontró ninguna hoja con columna de celda (LNCEL name, WCEL name o NRCEL name).")
+            raise ValueError("No se encontró ninguna hoja con columna de celda (LNCEL name, WCEL name, NRCEL name o Cell).")
         crudo = xl.parse(hoja, header=None)
 
     es_cab = crudo.head(30).map(norm).isin(_CELDAS_N).any(axis=1)
     if not es_cab.any():
-        raise ValueError(f"La hoja '{hoja}' no tiene columna de celda (LNCEL name, WCEL name o NRCEL name).")
+        raise ValueError(f"La hoja '{hoja}' no tiene columna de celda (LNCEL name, WCEL name, NRCEL name o Cell).")
     fila = int(es_cab.idxmax())
     nombres = [str(c).strip() if pd.notna(c) else "" for c in crudo.iloc[fila]]
     cuerpo = crudo.iloc[fila + 1 :].reset_index(drop=True)
@@ -205,14 +214,15 @@ def cargar_mediciones(archivo, nombre: str = "") -> tuple[pd.DataFrame, str]:
             columnas[n] = s
     df = pd.DataFrame(columnas)
 
-    col_celda = next(c for c in df.columns if norm(c) in _CELDAS_N)
-    tecnologia = CELDA_POR_TEC[next(k for k in CELDA_POR_TEC if norm(k) == norm(col_celda))]
+    col_celda = next((c for c in df.columns if norm(c) in _CELDAS_TEC_N), None) or \
+        next(c for c in df.columns if norm(c) in _CELDAS_N)
+    tec_celda = next((v for k, v in CELDA_POR_TEC.items() if norm(k) == norm(col_celda)), None)
+    tecnologia = tec_celda or _tec_por_encabezados(df.columns)
     col_sitio = next((c for a in SITIO_ALTERNATIVOS for c in df.columns if norm(c) == norm(a)), None)
-    req = {norm(COL_TIEMPO): COL_TIEMPO}
-    df = df.rename(columns={c: req[norm(c)] for c in df.columns if norm(c) in req})
-    df = df.rename(columns={col_celda: COL_CELDA, **({col_sitio: COL_SITIO} if col_sitio else {})})
-    if COL_TIEMPO not in df:
-        raise ValueError("Falta la columna 'Period start time'.")
+    col_t = next((c for a in TIEMPO_ALTERNATIVOS for c in df.columns if norm(c) == norm(a)), None)
+    if col_t is None:
+        raise ValueError("Falta la columna de fecha/hora ('Period start time' o 'Date').")
+    df = df.rename(columns={col_t: COL_TIEMPO, col_celda: COL_CELDA, **({col_sitio: COL_SITIO} if col_sitio else {})})
     df[COL_TIEMPO] = _a_fecha(df[COL_TIEMPO])
     df = df[df[COL_CELDA].notna() & df[COL_TIEMPO].notna()].copy()
     df[COL_CELDA] = df[COL_CELDA].astype(str).str.strip()
@@ -229,7 +239,18 @@ def cargar_mediciones(archivo, nombre: str = "") -> tuple[pd.DataFrame, str]:
     return df, hoja
 
 
-_CELDAS_N = {norm(c) for c in CELDA_POR_TEC}
+_CELDAS_TEC_N = {norm(c) for c in CELDA_POR_TEC}
+_CELDAS_N = _CELDAS_TEC_N | {norm(c) for c in CELDA_GENERICAS}
+
+
+def _tec_por_encabezados(columnas) -> str | None:
+    """Tecnología según el prefijo de KPI ID más frecuente en los encabezados (RNC_ → UMTS, LTE_ → LTE, NR_ → 5G)."""
+    cuenta = {}
+    for c in columnas:
+        for pre, tec in TEC_POR_PREFIJO.items():
+            if norm(c).startswith(pre):
+                cuenta[tec] = cuenta.get(tec, 0) + 1
+    return max(cuenta, key=cuenta.get) if cuenta else None
 
 
 def banda_de_celda(celda: str) -> str:
@@ -248,6 +269,12 @@ def mapear_columnas(ref: pd.DataFrame, datos: pd.DataFrame) -> dict[str, str | N
         if c is None and r.get("kpi_id"):  # respaldo: encabezado que contiene el KPI ID (p. ej. 'RNC_183c ...')
             kid = norm(r["kpi_id"])
             c = next((orig for n, orig in por_norma.items() if re.search(rf"(^|[^a-z0-9]){re.escape(kid)}([^a-z0-9]|$)", n)), None)
+        if c is None and r.get("kpi_id"):  # otra versión del mismo KPI (RNC_931c en el reporte vs RNC_931d en umbrales)
+            m = re.match(r"([a-z0-9]+_\d+)[a-z]*$", norm(r["kpi_id"]))
+            if m:
+                cand = [orig for n, orig in por_norma.items()
+                        if re.search(rf"(^|[^a-z0-9]){re.escape(m.group(1))}[a-z]*([^a-z0-9]|$)", n)]
+                c = cand[0] if len(cand) == 1 else None
         out[r["kpi"]] = c
     return out
 
@@ -322,10 +349,10 @@ def evaluar(
             op = OPERADORES[k["operador"]]
             i_peor = s.idxmin() if k["operador"] in (">=", ">") else s.idxmax()
             peor_valor, peor_hora = s.loc[i_peor], gg.loc[i_peor, COL_TIEMPO]
-            if agregacion == "peor":
-                valor = peor_valor
-            elif norm(k["kpi"]).startswith("max"):
+            if norm(k["kpi"]).startswith("max"):  # Max*: el pico del período (en la madrugada siempre es bajo)
                 valor = s.max()
+            elif agregacion == "peor":
+                valor = peor_valor
             else:
                 valor = s.mean()
             if pd.isna(umbral):

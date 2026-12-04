@@ -104,7 +104,7 @@ with st.sidebar:
     st.caption(f"Umbrales: {ref_nombre}")
 
 st.title(f"Validación de KPIs {TECNOLOGIAS[tec][0]}")
-st.caption("Versión 2026-12-04h · valores reales hora a hora · excluir horas por evento")
+st.caption("Versión 2026-12-04i · lee reportes 3G y 5G (Cell + Date)")
 
 tipo_ref = kv.tipo_referencia(ref)
 claves_ref = kv.claves_referencia(ref)
@@ -241,7 +241,7 @@ with t_graf:
     celdas_all = sorted(filtro[kv.COL_CELDA].unique())
     def_cel = [fallas["celda"].iloc[0]] if len(fallas) else celdas_all[:1]
     g1, g2, g3 = st.columns([2, 1, 1.3])
-    sel_cel = g1.multiselect("LNCEL name", celdas_all, default=def_cel, max_selections=4,
+    sel_cel = g1.multiselect("Celda", celdas_all, default=def_cel, max_selections=4,
                              help="Como el filtro de celdas del Excel. Hasta 4 celdas para que la gráfica se lea bien.")
     fecha_mos = g2.date_input("Fecha MOS (línea roja)", value=inicio.date(), min_value=t_min.date(), max_value=t_max.date(),
                               help="Por defecto, el inicio del período evaluado.")
