@@ -1,4 +1,4 @@
-# Validación de KPIs LTE
+# Validación de KPIs (LTE, UMTS y 5G)
 
 Dashboard en Streamlit que valida el export **NPO Monitoring (Nokia FL16A)** contra los umbrales de
 **KPIs_LTE.xlsx**. Solo se carga el archivo de datos; la comparación es automática.
@@ -11,7 +11,9 @@ streamlit run app.py
 ```
 
 1. Cargue el export (`.xlsx` o `.csv`) en la barra lateral. Se lee la hoja `Data` (o `Seguimientos`).
-2. La referencia por defecto es `referencia/KPIs_LTE.xlsx`. Puede cargar otra desde la barra lateral sin tocar el código.
+2. Elija la tecnología (LTE · 4G, UMTS · 3G o 5G · NR); se preselecciona según la columna de celda del export.
+   Los umbrales se cargan solos desde `referencia/KPIs_LTE.xlsx`, `KPIs_UMTS.xlsx` o `KPIs_5G.xlsx`
+   (también sirven en la raíz del repositorio). Si no están, se usa la copia de `umbrales_defecto.py`.
 3. Elija el período (por defecto, los últimos 7 días del archivo), el juego de umbrales, el sitio y la banda.
 
 ## Cómo se evalúa
