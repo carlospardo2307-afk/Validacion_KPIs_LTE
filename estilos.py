@@ -8,7 +8,7 @@ import streamlit as st
 
 BANNER = Path(__file__).parent / "assets" / "banner_claro.png"
 ROJO_CLARO = "#DA291C"
-ESTILO_DEFECTO = "A"
+ESTILO_DEFECTO = "B"
 
 _BASE = """
 <style>
