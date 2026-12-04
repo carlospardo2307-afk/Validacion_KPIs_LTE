@@ -106,7 +106,7 @@ with st.sidebar:
 
 ESTILO = estilos.elegir_estilo()
 estilos.encabezado(f"Validación de KPIs {TECNOLOGIAS[tec][0]}",
-                   "Versión 2026-12-04l · diseño B con banner", ESTILO)
+                   "Versión 2026-12-04m · diseño B con banner incluido", ESTILO)
 
 tipo_ref = kv.tipo_referencia(ref)
 claves_ref = kv.claves_referencia(ref)
